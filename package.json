@@ -96,6 +96,7 @@
 		"jsbarcode": "^3.12.3",
 		"jspdf": "^4.2.1",
 		"jspdf-autotable": "^5.0.9",
+		"pdfmake": "^0.3.15",
 		"postgres": "^3.4.7",
 		"zod": "^4.1.12"
 	},

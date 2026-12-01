@@ -31,6 +31,14 @@ export function openAndPrint(doc: jsPDF): void {
 	window.open(doc.output('bloburi'), '_blank');
 }
 
+/**
+ * Opens a pdfmake-generated PDF blob in a new tab for the user to print from
+ * the browser's PDF viewer (same house rule as openAndPrint: no auto-print).
+ */
+export function openPdfInNewTab(blob: Blob): void {
+	window.open(URL.createObjectURL(blob), '_blank');
+}
+
 export interface ReportOptions {
 	title: string;
 	/** Optional label shown right-aligned next to the title (e.g. a date range) */

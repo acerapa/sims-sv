@@ -1,27 +1,18 @@
 <script lang="ts">
+	import { jsPDF } from 'jspdf';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { Button } from '#lib/components/ui/button/index.ts';
 	import { formatCurrency, formatPlainCurrency } from '#lib/utils/common.ts';
-	import { openAndPrint } from '#lib/utils/pdf.ts';
+	import { PDF_FOOTER_BAND, formatCurrencyPdf, openPdfInNewTab, safeNum } from '#lib/utils/pdf.ts';
 	import type { PageProps } from './$types';
-	import {
-		// buildDrPdf,
-		drItemsTop,
-		drSpacerRows,
-		formatDateShort,
-		serialWPercent,
-		totalWPercent,
-		upWPercent,
-		WARRANTY_TEXT
-	} from './pdf';
-	import type { DrPaperFormat } from './pdf';
-	import { buildDrPdf } from './my-pdf'
+	import { buildDrPdf, formatDateShort, WARRANTY_TEXT } from './pdf';
+	import type { DeliveryReceiptItem, DrPaperFormat } from './pdf';
 
 	let { data }: PageProps = $props();
 	let order = $derived(data.salesOrder);
 	let paperFormat = $state<DrPaperFormat>('letter');
-	// Serial No. column sizes to the receipt’s longest value (same fit as the PDF); Item Description absorbs it
+	// Serial No. column sizes to the receipt's longest value (same fit as the PDF); Item Description absorbs it
 	let serialPct = $derived(
 		serialWPercent(order.items.map((item) => String(item.serial_number ?? '')))
 	);
@@ -47,9 +38,199 @@
 		)
 	);
 
+	// Items-table preview fit, ported from pdf.ts (jsPDF era, commit 7b5ed49): the Serial
+	// No./UP/Total columns size to this receipt's widest value, and blank spacer rows stretch
+	// the table so the warranty + signatures close the page. pdf.ts now builds with pdfmake
+	// and dropped these exports; the preview is their only remaining consumer, so they live
+	// here. Keep in sync with the PDF's row/width math or the two drift apart.
+	type Amount = number | string | null | undefined;
+
+	const PAGE_HEIGHT_PT: Record<DrPaperFormat, number> = { letter: 792, legal: 1008 };
+	const DATA_ROW_HEIGHT = 26; // 9mm — spacer + totals rows (the preview's 9mm rows)
+	// Client 2026-11-09: compact item rows; 2026-11-16: 13pt (≈4.6mm) — one pt per item buys
+	// the signature its bottom clearance on full tables, where no spacer row is left to shave
+	const ITEM_ROW_HEIGHT = 13;
+	// one wrapped 9pt line inside an item row (9 × jsPDF's 1.15 lineSpacingFactor) — rows are
+	// content-sized, so the spacer math must account for wrapped lines
+	const DR_ITEM_LINE_H = 10.35;
+	// Column math (pt, on a 531.9pt table): Serial No., UP and Total size to this receipt's
+	// widest value and Item Description absorbs the rest — client 2026-11: the fixed amount
+	// widths left a blank gap before the right-aligned amounts
+	const QTY_W = 37.2;
+	const SERIAL_FALLBACK = 85.1;
+	const AMOUNT_PAD = 10; // left+right 5pt cell padding on the amount cells
+	const UP_FLOOR = 24; // "UP" header + AMOUNT_PAD
+	const TOTAL_FLOOR = 42; // "Php 0.00" (the totals rows) + AMOUNT_PAD
+	const UNIT_PRICE_MAX = 56; // worst case: bare "999,999.99" + AMOUNT_PAD
+	const TOTAL_MAX = 82; // worst case: "Php 999,999.99" on the totals rows + AMOUNT_PAD
+	// 271.6: description's share at the serial floor with worst-case amount columns — includes
+	// the 7.8pt freed by dropping "Php" from the item rows
+	const TABLE_WIDTH = 271.6 + SERIAL_FALLBACK + QTY_W + UNIT_PRICE_MAX + TOTAL_MAX; // 531.9pt, invariant
+	// Page anatomy constants — the PDF's fixed header, Name/Address box, and the block below
+	// the table (warranty + signatures + footer band) that the items table must not crowd
+	const DR_HEADER_H = 132; // fixed header's last rule — the Name/Address box starts here
+	const DR_NAME_BOX_W = 255; // 48% of the printable width
+	const DR_NAME_BOX_GAP = 14; // gap from the box bottom to the items table
+	const DR_ITEMS_TOP = 204; // DR_HEADER_H + one-line box (58) + gap
+	const DR_TABLE_HEAD = 20; // table header row (9pt cell + padding)
+	const DR_TOTAL_ROWS = 2; // SUB-TOTAL + TOTAL AMOUNT are the table's final rows (client, 2026-11)
+	const DR_BELOW_TABLE = 124; // gap + warranty block height
+	const DR_SIG_NEED = 77; // signature block height
+	const DR_SIG_CLEARANCE = 20; // extra room below the signature block (client 2026-11-16)
+
+	// +12pt of cell padding; capped at 150pt so a huge serial wraps inside its cell instead of
+	// squashing the description column
+	function serialColumnWidth(doc: jsPDF, serials: string[]): number {
+		doc.setFont('helvetica', 'normal');
+		doc.setFontSize(9);
+		const longest = serials.reduce((max, value) => Math.max(max, doc.getTextWidth(value)), 0);
+		return Math.min(150, Math.max(SERIAL_FALLBACK, Math.ceil(longest) + 12));
+	}
+
+	// the same fit as a share of the table width — the on-screen preview sizes its column with it
+	function serialWPercent(serials: string[]): number {
+		const doc = new jsPDF({ unit: 'pt' });
+		return (serialColumnWidth(doc, serials) / TABLE_WIDTH) * 100;
+	}
+
+	// The UP/Total columns fit this receipt's widest value — headers and the "Php …" totals-row
+	// amounts included. The SUB-TOTAL / TOTAL AMOUNT rows render bold and bold glyphs are
+	// wider than the normal item-row digits — the column must fit both, or the bold amount
+	// wraps to two lines and the row grows past DATA_ROW_HEIGHT (SO #71: the 30.7pt
+	// grand-total row pushed the signatures to page 2)
+	function fitAmountColumn(
+		doc: jsPDF,
+		values: string[],
+		boldValues: string[],
+		floor: number
+	): number {
+		doc.setFont('helvetica', 'normal');
+		doc.setFontSize(9);
+		let widest = values.reduce((max, value) => Math.max(max, doc.getTextWidth(value)), 0);
+		if (boldValues.length) {
+			doc.setFont('helvetica', 'bold');
+			widest = Math.max(widest, ...boldValues.map((value) => doc.getTextWidth(value)));
+		}
+		return Math.max(floor, Math.ceil(widest) + AMOUNT_PAD);
+	}
+
+	function upColumnWidth(doc: jsPDF, items: DeliveryReceiptItem[]): number {
+		return fitAmountColumn(
+			doc,
+			['UP', ...items.map((item) => plainAmount(item.unit_price))],
+			[],
+			UP_FLOOR
+		);
+	}
+
+	function totalColumnWidth(
+		doc: jsPDF,
+		items: DeliveryReceiptItem[],
+		subtotal: number,
+		grandTotal: Amount
+	): number {
+		return fitAmountColumn(
+			doc,
+			['Total', ...items.map((item) => plainAmount(item.total_price))],
+			[formatCurrencyPdf(subtotal), formatCurrencyPdf(grandTotal)],
+			TOTAL_FLOOR
+		);
+	}
+
+	function upWPercent(items: DeliveryReceiptItem[]): number {
+		const doc = new jsPDF({ unit: 'pt' });
+		return (upColumnWidth(doc, items) / TABLE_WIDTH) * 100;
+	}
+
+	function totalWPercent(
+		items: DeliveryReceiptItem[],
+		subtotal: number,
+		grandTotal: Amount
+	): number {
+		const doc = new jsPDF({ unit: 'pt' });
+		return (totalColumnWidth(doc, items, subtotal, grandTotal) / TABLE_WIDTH) * 100;
+	}
+
+	// Item rows print bare amounts — the "Php" prefix stays only on the SUB-TOTAL /
+	// TOTAL AMOUNT rows (client, 2026-11)
+	function plainAmount(value: Amount): string {
+		const num = typeof value === 'string' ? parseFloat(value || '0') : (value ?? 0);
+		return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+	}
+
+	// Box height fits its content (client, 2026-11): name zone + one 12pt per wrapped address
+	// line + padding; was a fixed 96pt with a clipped 5-line cap
+	function nameBoxHeight(addressLineCount: number): number {
+		return Math.max(50, 36 + addressLineCount * 12 + 10);
+	}
+
+	// Address lines at render size (9pt) — the wrap rule shared by the PDF's Name/Address
+	// box and the preview's spacer math, so the two can't drift apart
+	function measureAddressLines(doc: jsPDF, address: string | null | undefined): string[] {
+		doc.setFont('helvetica', 'normal');
+		doc.setFontSize(9);
+		return address ? doc.splitTextToSize(address, DR_NAME_BOX_W - 12) : [];
+	}
+
+	// Items-table top for a customer address: the same math the PDF's Name/Address box draws,
+	// so the preview computes its spacer rows from the real table top (a multi-line address
+	// used to desync the two — the preview assumed DR_ITEMS_TOP and over-stretched)
+	function drItemsTop(address: string | null | undefined): number {
+		const doc = new jsPDF({ unit: 'pt' });
+		const lines = measureAddressLines(doc, address).length;
+		return DR_HEADER_H + nameBoxHeight(lines) + DR_NAME_BOX_GAP;
+	}
+
+	// The item rows' real height: each row is the compact ITEM_ROW_HEIGHT unless its name or
+	// serial wraps in its column, where every extra wrapped line adds a full line of height
+	// (rows are content-sized — a fixed 13pt-per-row count made long-named receipts overshoot
+	// the page and pushed the signatures to page 2, SO #71)
+	function drItemRowsHeight(doc: jsPDF, items: DeliveryReceiptItem[], totalCost: Amount): number {
+		const serials = items.map((item) => String(item.serial_number ?? ''));
+		const subtotal = items.reduce((sum, item) => sum + safeNum(item.total_price), 0);
+		const serialW = serialColumnWidth(doc, serials);
+		const upW = upColumnWidth(doc, items);
+		const totalW = totalColumnWidth(doc, items, subtotal, totalCost);
+		const descW = TABLE_WIDTH - serialW - QTY_W - upW - totalW;
+		doc.setFont('helvetica', 'normal');
+		doc.setFontSize(9);
+		const wrapLines = (text: string, width: number): number =>
+			text ? doc.splitTextToSize(text, width).length : 1;
+		return items.reduce((height, item) => {
+			const name = item.package?.name || item.product?.sales_description || '—';
+			const lines = Math.max(
+				wrapLines(name, descW - 10),
+				wrapLines(String(item.serial_number ?? ''), serialW - 10)
+			);
+			return height + Math.max(ITEM_ROW_HEIGHT, lines * DR_ITEM_LINE_H);
+		}, 0);
+	}
+
+	// Client 2026-10-30: "extend the table and push the warranty text and the signatures to
+	// the bottom" — the blank table rows that absorb the free space for this item list so the
+	// warranty paragraph opens right below the table and the signatures close the page
+	// (single-page orders). Long orders return 0 and keep their natural flow.
+	function drSpacerRows(
+		items: DeliveryReceiptItem[],
+		totalCost: Amount,
+		itemsTop: number = DR_ITEMS_TOP,
+		format: DrPaperFormat = 'letter'
+	): number {
+		const pageHeight = PAGE_HEIGHT_PT[format];
+		const maxTableBottom =
+			pageHeight - PDF_FOOTER_BAND - DR_SIG_NEED - DR_SIG_CLEARANCE - DR_BELOW_TABLE;
+		const doc = new jsPDF({ unit: 'pt' });
+		const naturalBottom =
+			itemsTop +
+			DR_TABLE_HEAD +
+			drItemRowsHeight(doc, items, totalCost) +
+			DR_TOTAL_ROWS * DATA_ROW_HEIGHT;
+		const gap = maxTableBottom - naturalBottom;
+		return gap > 0 ? Math.floor(gap / DATA_ROW_HEIGHT) : 0;
+	}
+
 	async function handlePrint() {
-		// openAndPrint(await buildDrPdf(order, paperFormat));
-		openAndPrint(await buildDrPdf());
+		openPdfInNewTab(await buildDrPdf(order, paperFormat));
 	}
 
 	// <style> content is never parsed as a Svelte template, so the @page size can't be
@@ -303,7 +484,7 @@
 
 	.name-address {
 		width: 48%;
-		min-height: 18mm; /* content-sized — matches the PDF's 50pt-min box that grows per address line */
+		min-height: 18mm; /* content-sized — grows with the address, like the PDF box */
 		height: auto;
 		border: 1px solid #000;
 		margin-bottom: 6mm;

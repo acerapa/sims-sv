@@ -1,23 +1,14 @@
-import autoTable, { type CellHookData, type CellInput, type Styles } from 'jspdf-autotable';
-import { jsPDF } from 'jspdf';
-import {
-	REPORT_MARGIN,
-	LOGO_GAP,
-	LOGO_SIZE,
-	PDF_FOOTER_BAND,
-	addReportFooter,
-	ensureSpace,
-	drawSignatures,
-	formatCurrencyPdf,
-	loadLogoDataUrl,
-	safeNum,
-	tableFinalY
-} from '#lib/utils/pdf.ts';
+import pdfMake from 'pdfmake/build/pdfmake';
+import vfsFonts from 'pdfmake/build/vfs_fonts';
+import { formatCurrencyPdf, loadLogoDataUrl, safeNum } from '#lib/utils/pdf.ts';
+
+// The client build ships its default Roboto faces as base64 in an in-memory virtual
+// file system — register them once at module load
+pdfMake.addVirtualFileSystem(vfsFonts);
 
 type Amount = number | string | null | undefined;
 
-// Supported paper formats for the D.R. — both are 8.5in wide, so every column width and
-// the 531.9pt table invariant hold for either; only the page height changes
+// Supported paper formats for the D.R. — the print page offers a letter/legal toggle
 export type DrPaperFormat = 'letter' | 'legal';
 
 export interface DeliveryReceiptItem {
@@ -51,121 +42,38 @@ export const WARRANTY_TEXT =
 	'parts shall become RAM TECH VENTURES INC. properly. Replaced equipment and spare parts are ' +
 	'warranted for the balance of the applicable warranty period.';
 
-const BASE_STYLES: Partial<Styles> = {
-	font: 'helvetica',
-	fontSize: 9,
-	cellPadding: 5,
-	lineColor: 0,
-	lineWidth: 0.5,
-	textColor: [17, 17, 17]
-};
+// 30pt form margins all around; the bottom keeps the 48pt report footer band free
+const DR_BOTTOM_MARGIN = 48;
+const DR_PAGE_MARGINS = [30, 30, 30, DR_BOTTOM_MARGIN];
+// Content width of a 612pt page at the 30pt side margins — the footer rule spans it
+const DR_FOOTER_RULE_W = 552;
+// Page heights in pt (letter and legal are both 612pt wide — only height changes)
+const PAGE_HEIGHT_PT: Record<DrPaperFormat, number> = { letter: 792, legal: 1008 };
+// The signature block keeps this much room above the footer band (client 2026-11-16:
+// signatures printed clipped when the table filled the page)
+const DR_SIG_CLEARANCE = 20;
+// Empty filler rows stretch the items table so the warranty + signatures close the page
+// (client 2026-10-30). Spec height 26 (≈9mm) renders 5pt taller — default cell padding
+// (2+2) plus the shared 1pt border — so the filler count must divide by the rendered size
+const DR_FILLER_ROW_SPEC = 26;
+const DR_FILLER_ROW_HEIGHT = DR_FILLER_ROW_SPEC + 5;
+// Probe square size/margin: 1.7pt is a size no other element uses, so the rendered
+// position is findable in the raw page stream
+const DR_PROBE_MARKER_W = 1.7;
+const DR_PROBE_MARKER_MARGIN = 5;
+// The probe square is the only 1.7pt rect in the document — find it in the raw stream
+const DR_PROBE_MARKER_RE = /([\d.]+)\s+([\d.]+)\s+1\.7\s+1\.7\s+re/g;
 
-const HEAD_STYLES: Partial<Styles> = {
-	font: 'helvetica',
-	fontSize: 9,
-	fontStyle: 'normal',
-	fillColor: [255, 255, 255],
-	textColor: [17, 17, 17],
-	halign: 'center'
-};
-
-const DATA_ROW_HEIGHT = 26; // 9mm — spacer + totals rows (the preview's 9mm rows)
-// Client 2026-11-09: compact item rows; 2026-11-16: 13pt (≈4.6mm) — one pt per item buys the
-// signature its bottom clearance on full tables, where no spacer row is left to shave
-const ITEM_ROW_HEIGHT = 13;
-// one wrapped 9pt line inside an item row (9 × jsPDF's 1.15 lineSpacingFactor) —
-// autotable sizes rows to their wrapped content, so the spacer math must too
-const DR_ITEM_LINE_H = 10.35;
-// column widths: Serial No., UP and Total size to this receipt's widest value and Item
-// Description absorbs the rest — client 2026-11: the fixed amount widths left a blank gap
-// before the right-aligned amounts
-const QTY_W = 37.2;
-const SERIAL_FALLBACK = 85.1;
-const AMOUNT_PAD = 10; // left+right 5pt cell padding on the amount cells
-const UP_FLOOR = 24; // "UP" header + AMOUNT_PAD
-const TOTAL_FLOOR = 42; // "Php 0.00" (the totals rows) + AMOUNT_PAD
-const UNIT_PRICE_MAX = 56; // worst case: bare "999,999.99" + AMOUNT_PAD
-const TOTAL_MAX = 82; // worst case: "Php 999,999.99" on the totals rows + AMOUNT_PAD
-// 271.6: description's share at the serial floor with worst-case amount columns — includes
-// the 7.8pt freed by dropping "Php" from the item rows
-const TABLE_WIDTH = 271.6 + SERIAL_FALLBACK + QTY_W + UNIT_PRICE_MAX + TOTAL_MAX; // 531.9pt, invariant
-
-// +12pt of cell padding; capped at 150pt so a huge serial wraps inside its cell instead of
-// squashing the description column
-export function serialColumnWidth(doc: jsPDF, serials: string[]): number {
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(9);
-	const longest = serials.reduce((max, value) => Math.max(max, doc.getTextWidth(value)), 0);
-	return Math.min(150, Math.max(SERIAL_FALLBACK, Math.ceil(longest) + 12));
+export interface DrDocDefinition {
+	pageSize: 'LETTER' | 'LEGAL';
+	pageMargins: number[];
+	defaultStyle: { fontSize: number };
+	footer: (data: { currentPage: number; pagesCount: number }) => unknown;
+	content: unknown[];
 }
 
-// the same fit as a share of the table width — the on-screen preview sizes its column with it
-export function serialWPercent(serials: string[]): number {
-	const doc = new jsPDF({ unit: 'pt' });
-	return (serialColumnWidth(doc, serials) / TABLE_WIDTH) * 100;
-}
-
-// The UP/Total columns fit this receipt's widest value — headers and the "Php …" totals-row
-// amounts included — and share the preview-fit percents below
-// The SUB-TOTAL / TOTAL AMOUNT rows render bold and bold glyphs are wider than the normal
-// item-row digits — the column must fit both, or the bold amount wraps to two lines
-// and the row grows past DATA_ROW_HEIGHT (SO #71: the 30.7pt grand-total row pushed the
-// signatures to page 2)
-function fitAmountColumn(
-	doc: jsPDF,
-	values: string[],
-	boldValues: string[],
-	floor: number
-): number {
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(9);
-	let widest = values.reduce((max, value) => Math.max(max, doc.getTextWidth(value)), 0);
-	if (boldValues.length) {
-		doc.setFont('helvetica', 'bold');
-		widest = Math.max(widest, ...boldValues.map((value) => doc.getTextWidth(value)));
-	}
-	return Math.max(floor, Math.ceil(widest) + AMOUNT_PAD);
-}
-
-export function upColumnWidth(doc: jsPDF, items: DeliveryReceiptItem[]): number {
-	return fitAmountColumn(
-		doc,
-		['UP', ...items.map((item) => plainAmount(item.unit_price))],
-		[],
-		UP_FLOOR
-	);
-}
-
-export function totalColumnWidth(
-	doc: jsPDF,
-	items: DeliveryReceiptItem[],
-	subtotal: number,
-	grandTotal: Amount
-): number {
-	return fitAmountColumn(
-		doc,
-		['Total', ...items.map((item) => plainAmount(item.total_price))],
-		[formatCurrencyPdf(subtotal), formatCurrencyPdf(grandTotal)],
-		TOTAL_FLOOR
-	);
-}
-
-export function upWPercent(items: DeliveryReceiptItem[]): number {
-	const doc = new jsPDF({ unit: 'pt' });
-	return (upColumnWidth(doc, items) / TABLE_WIDTH) * 100;
-}
-
-export function totalWPercent(
-	items: DeliveryReceiptItem[],
-	subtotal: number,
-	grandTotal: Amount
-): number {
-	const doc = new jsPDF({ unit: 'pt' });
-	return (totalColumnWidth(doc, items, subtotal, grandTotal) / TABLE_WIDTH) * 100;
-}
-
-// short date ("Sep 11, 2026") for the 66pt DATE cell in the reference grid — it must fit the
-// box (the client sample prints "Oct 14, 2019"). Shared with the on-screen preview for parity.
+// Short date ("Sep 11, 2026") for the DATE cell in the reference grid — shared with
+// the on-screen preview for parity
 export function formatDateShort(value: Date | string | number | null | undefined): string {
 	if (value == null || value === '') return '';
 	return new Date(value).toLocaleDateString('en-US', {
@@ -175,373 +83,304 @@ export function formatDateShort(value: Date | string | number | null | undefined
 	});
 }
 
-function formCell(value: string | number, minCellHeight: number): CellInput {
-	return { content: value, styles: { minCellHeight } };
-}
-
-// Item rows print bare amounts — the "Php" prefix stays only on the SUB-TOTAL / TOTAL
-// AMOUNT rows (client, 2026-11)
+// Item rows print bare amounts — the "Php" prefix stays only on the SUB-TOTAL /
+// TOTAL AMOUNT rows (client 2026-11)
 function plainAmount(value: Amount): string {
 	const num = typeof value === 'string' ? parseFloat(value || '0') : (value ?? 0);
 	return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// Client 2026-11-09: compact rows, flush vertically; small x padding keeps the text
-// readable and aligned with the header/totals columns
-const itemCell = (value: string | number): CellInput => ({
-	content: value,
-	styles: { minCellHeight: ITEM_ROW_HEIGHT, cellPadding: { top: 0, bottom: 0, left: 5, right: 5 } }
-});
-
-// First line only — a value that does not fit its reference-grid cell is clipped, not reflowed
-function fitOneLine(doc: jsPDF, text: string, width: number): string {
-	return doc.splitTextToSize(text, width)[0] ?? '';
-}
-
-function drawHeader(doc: jsPDF, order: DeliveryReceiptOrder, logoData: string | undefined): void {
-	const pageWidth = doc.internal.pageSize.getWidth();
-	const margin = REPORT_MARGIN;
-
-	let nameX = margin + 12;
-	if (logoData) {
-		doc.addImage(logoData, 'JPEG', margin, 34, LOGO_SIZE, LOGO_SIZE);
-		nameX = margin + LOGO_SIZE + LOGO_GAP;
+function headerSection(order: DeliveryReceiptOrder, logoDataUrl?: string): unknown {
+	const columns: unknown[] = [];
+	if (logoDataUrl) {
+		columns.push({ width: 50, image: logoDataUrl, fit: [45, 45] });
 	}
-
-	doc.setFont('helvetica', 'bold');
-	doc.setFontSize(15);
-	// client 2026-10-30: name is bold, no border box
-	doc.text('RAM TECH VENTURES INC.', nameX, 52);
-
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(8.5);
-	doc.text('BARTOLOME BLDG., MAGSAYSAY ST. BLVD.', margin, 96);
-	doc.text('BRGY. EAST AWANG POB.,', margin, 106);
-	doc.text('CALBAYOG CITY, SAMAR', margin, 116);
-
-	// D.R title, top-right (client layout)
-	doc.setFont('helvetica', 'bold');
-	doc.setFontSize(26);
-	doc.text('D.R', pageWidth - margin, 56, { align: 'right' });
-
-	// Reference table (2 rows x 2 cols): row 1 DATE · S.O. NO.; row 2 P.O. NO. · REP
-	// (P.O. NO. intentionally blank — see spec) — compact half-size grid (client direction, 2026-10-30)
-	const gridW = 132;
-	const colW = gridW / 2;
-	const gridX = pageWidth - margin - gridW;
-	const refY = 68;
-	const rowH = 25;
-	doc.setDrawColor(0, 0, 0);
-	doc.setLineWidth(0.5);
-	for (let row = 0; row < 2; row++) {
-		for (let col = 0; col < 2; col++) {
-			doc.rect(gridX + col * colW, refY + row * rowH, colW, rowH);
-		}
-	}
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(8.5); // size used for values — rep-name clipping must measure at render size
-	const refCells = [
-		[
-			['DATE', formatDateShort(order.date_ordered)],
-			['S.O. NO.', String(order.id)]
-		],
-		[
-			['P.O. NO.', ''],
-			['REP', fitOneLine(doc, order.staff?.name || '', colW - 12)]
+	columns.push({
+		width: '*',
+		stack: [
+			{ text: 'RAM TECH VENTURES INC.', bold: true, fontSize: 12 },
+			{
+				text: 'BARTOLOME BLDG., MAGSAYSAY ST. BLVD.',
+				bold: true,
+				fontSize: 7,
+				margin: [0, 4, 0, 0]
+			},
+			{ text: 'BRGY. EAST AWANG POB.,', bold: true, fontSize: 7 },
+			{ text: 'CALBAYOG CITY, SAMAR', bold: true, fontSize: 7 }
 		]
-	];
-	refCells.forEach((row, r) =>
-		row.forEach((cell, c) => {
-			const x = gridX + c * colW + 5;
-			doc.setFont('helvetica', 'bold');
-			doc.setFontSize(7.5);
-			doc.text(cell[0], x, refY + r * rowH + 10);
-			doc.setFont('helvetica', 'normal');
-			doc.setFontSize(8.5);
-			doc.text(cell[1], x, refY + r * rowH + 21);
-		})
-	);
-}
-
-function drawNameAddress(doc: jsPDF, order: DeliveryReceiptOrder, y: number): number {
-	const margin = REPORT_MARGIN;
-	const titleH = 20; // 7mm
-	const addressLines = measureAddressLines(doc, order.customer?.address);
-	const boxH = nameBoxHeight(addressLines.length);
-	doc.setDrawColor(0, 0, 0);
-	doc.setLineWidth(1);
-	doc.rect(margin, y, DR_NAME_BOX_W, boxH);
-	doc.line(margin, y + titleH, margin + DR_NAME_BOX_W, y + titleH);
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(10);
-	doc.text('Name/Address', margin + 6, y + 13);
-
-	doc.setFont('helvetica', 'bold');
-	doc.setFontSize(11);
-	doc.text(order.customer?.name || '—', margin + 6, y + titleH + 14);
-	for (let i = 0; i < addressLines.length; i++) {
-		doc.setFont('helvetica', 'normal');
-		doc.setFontSize(9);
-		doc.text(addressLines[i], margin + 6, y + titleH + 30 + i * 12);
-	}
-	return y + boxH + DR_NAME_BOX_GAP;
-}
-
-function drawItemsTable(
-	doc: jsPDF,
-	order: DeliveryReceiptOrder,
-	y: number,
-	spacerRows = 0
-): number {
-	const items = order.items ?? [];
-	const serialW = serialColumnWidth(
-		doc,
-		items.map((item) => String(item.serial_number ?? ''))
-	);
-	const subtotal = items.reduce((sum, item) => sum + safeNum(item.total_price), 0);
-	const upW = upColumnWidth(doc, items);
-	const totalW = totalColumnWidth(doc, items, subtotal, order.total_cost);
-	const rows: CellInput[][] = items.map((item) => {
-		const name = item.package?.name || item.product?.sales_description || '—';
-		return [
-			itemCell(name),
-			itemCell(item.serial_number || ''),
-			itemCell(item.quantity),
-			itemCell(plainAmount(item.unit_price)),
-			itemCell(plainAmount(item.total_price))
-		];
 	});
-
-	// Client 2026-10-30: extend the items table so the warranty block + signatures close the page
-	// — spacers keep the full row height: they are the filler that absorbs the freed space
-	for (let i = 0; i < spacerRows; i++) {
-		rows.push(['', '', '', '', ''].map((value) => formCell(value, DATA_ROW_HEIGHT)));
-	}
-
-	// Client 2026-11: the totals are the table's final rows (no separate box) — label first
-	// column, value rightmost column, table-weight type (TOTAL AMOUNT bold)
-	const boldCell = (value: string): CellInput => ({
-		content: value,
-		styles: { minCellHeight: DATA_ROW_HEIGHT, fontStyle: 'bold' }
-	});
-	rows.push([
-		boldCell('SUB-TOTAL'),
-		formCell('', DATA_ROW_HEIGHT),
-		formCell('', DATA_ROW_HEIGHT),
-		formCell('', DATA_ROW_HEIGHT),
-		formCell(formatCurrencyPdf(subtotal), DATA_ROW_HEIGHT)
-	]);
-	rows.push([
-		boldCell('TOTAL AMOUNT'),
-		formCell('', DATA_ROW_HEIGHT),
-		formCell('', DATA_ROW_HEIGHT),
-		formCell('', DATA_ROW_HEIGHT),
-		boldCell(formatCurrencyPdf(order.total_cost))
-	]);
-
-	// lineWidth is per-cell (all four sides), so "no top/bottom borders" isn't expressible in
-	// bodyStyles alone — keep the body borderless and draw the column edges manually
-	const drawColumnBorders = (data: CellHookData) => {
-		if (data.section !== 'body') return;
-		const { x, y: cellY, width, height } = data.cell;
-		// Client 2026-11-09: the totals rows read as clean label/amount lines — skip the
-		// internal vertical dividers there, keeping only the table's outer edges
-		const inTotalsRow = data.row.index >= rows.length - DR_TOTAL_ROWS;
-		const atLeftEdge = Math.abs(x - REPORT_MARGIN) < 0.01;
-		const atRightEdge = Math.abs(x + width - (REPORT_MARGIN + TABLE_WIDTH)) < 0.01;
-		if (inTotalsRow && !atLeftEdge && !atRightEdge) return;
-		doc.setDrawColor(0, 0, 0);
-		doc.setLineWidth(0.5);
-		if (!inTotalsRow || atLeftEdge) doc.line(x, cellY, x, cellY + height);
-		if (!inTotalsRow || atRightEdge) doc.line(x + width, cellY, x + width, cellY + height);
-	};
-
-	autoTable(doc, {
-		startY: y,
-		margin: { left: REPORT_MARGIN, right: REPORT_MARGIN, top: 6, bottom: 48 },
-		head: [['Item Description', 'Serial No.', 'Qty', 'UP', 'Total']],
-		body: rows,
-		theme: 'grid',
-		styles: BASE_STYLES,
-		headStyles: HEAD_STYLES,
-		bodyStyles: { lineWidth: 0 },
-		didDrawCell: drawColumnBorders,
-		columnStyles: {
-			// Serial No., UP and Total fit this receipt's values (serialColumnWidth,
-			// upColumnWidth, totalColumnWidth) — the Item Description column absorbs the
-			// difference so the table total stays 531.9pt
-			0: { cellWidth: TABLE_WIDTH - serialW - QTY_W - upW - totalW },
-			1: { cellWidth: serialW },
-			2: { cellWidth: QTY_W, halign: 'right' },
-			3: { cellWidth: upW, halign: 'right' },
-			4: { cellWidth: totalW, halign: 'right' }
-		}
-	});
-
-	// Client 2026-11: rule the two totals rows — a top border, the rule between them and a
-	// bottom border closing the table above the warranty (vertical edges come from the
-	// column-borders hook). Skipped when a page break split the two rows (long receipts).
-	const at = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
-	if (at) {
-		const totalTop = at.finalY - 2 * DATA_ROW_HEIGHT;
-		if (totalTop > 0) {
-			doc.setDrawColor(0, 0, 0);
-			doc.setLineWidth(0.5);
-			for (const lineY of [totalTop, at.finalY - DATA_ROW_HEIGHT, at.finalY]) {
-				doc.line(REPORT_MARGIN, lineY, REPORT_MARGIN + TABLE_WIDTH, lineY);
+	columns.push({
+		width: 170,
+		stack: [
+			{ text: 'D.R', bold: true, fontSize: 14, alignment: 'right' },
+			{
+				margin: [0, 8, 0, 0],
+				table: { widths: ['*', '*'], body: referenceGrid(order) }
 			}
+		]
+	});
+	return { columns };
+}
+
+// 2 rows x 2 cols: DATE / S.O. NO., then P.O. NO. / REP. P.O. NO. stays blank —
+// this receipt has no purchase-order reference
+function referenceGrid(order: DeliveryReceiptOrder): unknown[][] {
+	const label = (text: string) => ({ text, bold: true, alignment: 'center', fontSize: 8 });
+	const value = (text: string) => ({ text, alignment: 'center', fontSize: 8 });
+	return [
+		[label('DATE'), label('S.O. NO.')],
+		[value(formatDateShort(order.date_ordered)), value(String(order.id))],
+		[label('P.O. NO.'), label('REP')],
+		[value(''), value(order.staff?.name || '')]
+	];
+}
+
+function nameAddressSection(order: DeliveryReceiptOrder): unknown {
+	const lines: unknown[] = [{ text: order.customer?.name || '—', bold: true, fontSize: 10 }];
+	if (order.customer?.address) lines.push({ text: order.customer.address, fontSize: 9 });
+	return {
+		margin: [0, 10, 0, 0],
+		table: {
+			widths: [260],
+			// 'auto' content row: a long address grows the box instead of overflowing it
+			heights: [14, 'auto'],
+			body: [
+				[{ text: 'Name/Address', bold: true }],
+				[lines.length === 1 ? lines[0] : { stack: lines }]
+			]
 		}
-	}
-
-	return tableFinalY(doc, y);
+	};
 }
 
-function drawWarranty(doc: jsPDF, y: number): number {
-	const pageWidth = doc.internal.pageSize.getWidth();
-	const pageHeight = doc.internal.pageSize.getHeight();
-	const margin = REPORT_MARGIN;
-
-	doc.setFont('helvetica', 'bold');
-	doc.setFontSize(10);
-	doc.text('FOR WARRANTY SERVICE:', pageWidth / 2, y, { align: 'center' });
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(8.5);
-	const lines = doc.splitTextToSize(WARRANTY_TEXT, pageWidth - margin * 2);
-
-	let lineY = y + 12;
-	for (const line of lines) {
-		lineY = ensureSpace(doc, lineY, 12, pageHeight);
-		doc.text(line, margin, lineY);
-		lineY += 12;
-	}
-	return lineY + 8;
-}
-const DR_HEADER_H = 132; // fixed header's last rule — the Name/Address box starts here
-const DR_NAME_BOX_W = 255; // 48% of the printable width
-const DR_NAME_BOX_GAP = 14; // gap from the box bottom to the items table
-const DR_ITEMS_TOP = 204; // DR_HEADER_H + one-line box (58) + gap — drSpacerRows' default;
-// buildDrPdf passes the ACTUAL top and the preview passes drItemsTop() (the box grows
-// with the address length)
-const DR_TABLE_HEAD = 20; // autotable header row (9pt cell + padding)
-const DR_TOTAL_ROWS = 2; // SUB-TOTAL + TOTAL AMOUNT are the table's final rows (client, 2026-11)
-const DR_BELOW_TABLE = 124; // 20 gap + warranty (heading 12 + 7×12 lines + advance/return, ≈ 104)
-// drawSignatures() geometry: the second row's rule sits at y+50 and its role text baseline
-// at y+75, so the block spans 75pt + ~2pt descender. The old 90pt reserve pushed the
-// signatures to page 2 while ~15pt of page 1 still stood free — the client's "new page even
-// though the table isn't full" (2026-11); reserving the block's true height only breaks
-// when the page is genuinely full
-const DR_SIG_NEED = 77;
-// Extra room below the signature block, beyond its 77pt height: DR_SIG_NEED is exact, so a
-// table filled to the brim left the block's descenders only ~48pt above the paper edge
-// (measured 743.4pt on a 792pt page) — clipped on printers with a wider bottom margin.
-// 20pt more keeps a one-page D.R.'s block bottom at least ~68pt (24mm) from the edge
-// (client, 2026-11-16).
-const DR_SIG_CLEARANCE = 20;
-// autotable's finalY runs ~0.4pt over the integer row math (head-row padding), so a table
-// that exactly fills the target would trip the strict page-break check a hair over the
-// limit and wobble to page 2 — one pt of tolerance keeps exactly-fitting tables on page 1
-const DR_FIT_TOLERANCE = 1;
-// letter and legal page heights in pt (legal = 8.5in x 14in)
-const PAGE_HEIGHT_PT: Record<DrPaperFormat, number> = { letter: 792, legal: 1008 };
-
-// Box height fits its content (client, 2026-11): name zone + one 12pt per wrapped address
-// line + padding; was a fixed 96pt with a clipped 5-line cap
-function nameBoxHeight(addressLineCount: number): number {
-	return Math.max(50, 36 + addressLineCount * 12 + 10);
+function itemRow(item: DeliveryReceiptItem): unknown[] {
+	return [
+		{ text: item.package?.name || item.product?.sales_description || '—' },
+		{ text: item.serial_number || '' },
+		{ text: String(item.quantity), alignment: 'right' },
+		{ text: plainAmount(item.unit_price), alignment: 'right' },
+		{ text: plainAmount(item.total_price), alignment: 'right' }
+	];
 }
 
-// Address lines at render size (9pt) — the one wrap rule shared by the PDF's Name/Address
-// box and the preview's spacer math, so the two can't drift apart
-function measureAddressLines(doc: jsPDF, address: string | null | undefined): string[] {
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(9);
-	return address ? doc.splitTextToSize(address, DR_NAME_BOX_W - 12) : [];
+function fillerRows(count: number): unknown[][] {
+	return Array.from({ length: count }, () => ['', '', '', '', '']);
 }
 
-// Items-table top for a customer address: the same math drawNameAddress draws, so the
-// on-screen preview computes its spacer rows from the PDF's real table top (a multi-line
-// address used to desync the two — the preview assumed DR_ITEMS_TOP and over-stretched)
-export function drItemsTop(address: string | null | undefined): number {
-	const doc = new jsPDF({ unit: 'pt' });
-	const lines = measureAddressLines(doc, address).length;
-	return DR_HEADER_H + nameBoxHeight(lines) + DR_NAME_BOX_GAP;
-}
-
-// The item rows' real height: each row is the compact 13pt unless its name or serial
-// wraps in its column, where every extra wrapped line adds a full line of height
-// (autotable rows are content-sized — a fixed 13pt-per-row count made long-named
-// receipts overshoot the page and pushed the signatures to page 2, SO #71)
-function drItemRowsHeight(doc: jsPDF, items: DeliveryReceiptItem[], totalCost: Amount): number {
-	const serials = items.map((item) => String(item.serial_number ?? ''));
+function itemsSection(order: DeliveryReceiptOrder, fillerCount: number): unknown {
+	const items = order.items ?? [];
 	const subtotal = items.reduce((sum, item) => sum + safeNum(item.total_price), 0);
-	const serialW = serialColumnWidth(doc, serials);
-	const upW = upColumnWidth(doc, items);
-	const totalW = totalColumnWidth(doc, items, subtotal, totalCost);
-	const descW = TABLE_WIDTH - serialW - QTY_W - upW - totalW;
-	doc.setFont('helvetica', 'normal');
-	doc.setFontSize(9);
-	const wrapLines = (text: string, width: number): number =>
-		text ? doc.splitTextToSize(text, width).length : 1;
-	return items.reduce((height, item) => {
-		const name = item.package?.name || item.product?.sales_description || '—';
-		const lines = Math.max(
-			wrapLines(name, descW - 10),
-			wrapLines(String(item.serial_number ?? ''), serialW - 10)
-		);
-		return height + Math.max(ITEM_ROW_HEIGHT, lines * DR_ITEM_LINE_H);
-	}, 0);
+	const headerCell = (text: string) => ({
+		text,
+		bold: true,
+		alignment: 'center',
+		margin: [0, 3, 0, 3]
+	});
+	const totalsRow = (label: string, value: Amount) => [
+		{ text: label, bold: true, colSpan: 2 },
+		{},
+		{ text: formatCurrencyPdf(value), colSpan: 3, alignment: 'right' },
+		{},
+		{}
+	];
+	return {
+		margin: [0, 15, 0, 0],
+		// Lineless items area (matches the on-screen preview): horizontal rules only on the
+		// header bar and the SUB-TOTAL / TOTAL AMOUNT block — line 0 is the table top edge,
+		// line 1 sits under the header, and the final three lines rule the totals block.
+		// pdfmake reads the layout off the content node (sibling of `table`), not off `table` itself
+		layout: {
+			hLineWidth: (lineIndex: number) =>
+				lineIndex <= 1 || lineIndex >= 1 + items.length + fillerCount ? 1 : 0
+		},
+		table: {
+			widths: ['*', 120, 40, 55, 70],
+			heights: [
+				18,
+				...items.map(() => 'auto'),
+				...fillerRows(fillerCount).map(() => DR_FILLER_ROW_SPEC),
+				14,
+				14
+			],
+			body: [
+				[
+					headerCell('ITEM DESCRIPTION'),
+					headerCell('SERIAL NO.'),
+					headerCell('QTY'),
+					headerCell('UP'),
+					headerCell('TOTAL')
+				],
+				...items.map(itemRow),
+				...fillerRows(fillerCount),
+				totalsRow('SUB-TOTAL', subtotal),
+				totalsRow('TOTAL AMOUNT', order.total_cost)
+			]
+		}
+	};
+}
+
+function warrantySection(): unknown[] {
+	return [
+		{ text: 'FOR WARRANTY SERVICE:', bold: true, alignment: 'center', margin: [0, 12, 0, 2] },
+		{ text: WARRANTY_TEXT, fontSize: 8 }
+	];
+}
+
+function signatureBlock(role: string): unknown {
+	return {
+		width: 200,
+		stack: [
+			{ canvas: [{ type: 'line', x1: 0, y1: 0, x2: 200, y2: 0, lineWidth: 0.5 }] },
+			{
+				text: 'SIGNATURE OVER PRINTED NAME',
+				fontSize: 7,
+				alignment: 'center',
+				margin: [0, 2, 0, 0]
+			},
+			{ text: role, fontSize: 6, alignment: 'center' }
+		]
+	};
+}
+
+function signaturesSection(): unknown[] {
+	return [
+		{
+			margin: [20, 35, 20, 0],
+			columns: [
+				signatureBlock('INVENTORY'),
+				{ width: '*', text: '' },
+				signatureBlock('RECEIVED BY')
+			]
+		},
+		{
+			margin: [0, 30, 0, 0],
+			columns: [
+				{ width: '*', text: '' },
+				signatureBlock('BRANCH MANAGER'),
+				{ width: '*', text: '' }
+			]
+		}
+	];
+}
+
+function drFooter(): DrDocDefinition['footer'] {
+	const generatedOn = new Date().toLocaleString('default', {
+		day: 'numeric',
+		month: 'long',
+		year: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit'
+	});
+	return (data) => ({
+		margin: [30, 0, 30, 18],
+		stack: [
+			{
+				canvas: [
+					{
+						type: 'line',
+						x1: 0,
+						y1: 0,
+						x2: DR_FOOTER_RULE_W,
+						y2: 0,
+						lineWidth: 1,
+						lineColor: '#ccc'
+					}
+				]
+			},
+			{
+				margin: [0, 6, 0, 0],
+				columns: [
+					{ text: `Page ${data.currentPage} of ${data.pagesCount}`, fontSize: 8, color: '#333' },
+					{ text: `Generated on ${generatedOn}`, fontSize: 8, color: '#333', alignment: 'right' }
+				]
+			}
+		]
+	});
+}
+
+export function buildDrDocDefinition(
+	order: DeliveryReceiptOrder,
+	format: DrPaperFormat = 'letter',
+	logoDataUrl?: string,
+	fillerCount = 0
+): DrDocDefinition {
+	return {
+		pageSize: format === 'legal' ? 'LEGAL' : 'LETTER',
+		pageMargins: DR_PAGE_MARGINS,
+		defaultStyle: { fontSize: 8.5 },
+		footer: drFooter(),
+		content: [
+			headerSection(order, logoDataUrl),
+			nameAddressSection(order),
+			itemsSection(order, fillerCount),
+			...warrantySection(),
+			...signaturesSection()
+		]
+	};
+}
+
+// pdfmake exposes no layout metrics, so the free space below the content is measured the
+// hard way: render the no-filler document with an invisible 1.7pt square after the last
+// element (uncompressed stream, so the square's `x y w h re` op is findable in the raw
+// bytes) and read its position back out of the page stream
+function endProbeMarker(): unknown {
+	return {
+		canvas: [
+			{ type: 'rect', x: 0, y: 0, w: DR_PROBE_MARKER_W, h: DR_PROBE_MARKER_W, color: '#fff' }
+		],
+		margin: [0, DR_PROBE_MARKER_MARGIN, 0, 0]
+	};
+}
+
+async function probeRaw(
+	order: DeliveryReceiptOrder,
+	format: DrPaperFormat,
+	logoDataUrl?: string
+): Promise<string> {
+	const doc = buildDrDocDefinition(order, format, logoDataUrl, 0) as unknown as Record<
+		string,
+		unknown
+	>;
+	doc.compress = false;
+	doc.content = [...(doc.content as unknown[]), endProbeMarker()];
+	const buffer = await pdfMake.createPdf(doc).getBuffer();
+	return new TextDecoder('latin1').decode(buffer);
+}
+
+// Top-origin Y of the content's bottom edge, or null when the marker was not found.
+// (pdfmake draws path ops in top-origin page space, so the rect's y needs no flip —
+// only the gap to the last element above the marker is subtracted back out)
+function probeMarkerTopOrigin(raw: string): number | null {
+	const matches = [...raw.matchAll(DR_PROBE_MARKER_RE)];
+	const last = matches[matches.length - 1];
+	if (!last) return null;
+	return Number(last[2]) - DR_PROBE_MARKER_MARGIN;
 }
 
 /**
- * Client 2026-10-30: "extend the table and push the warranty text and the signatures
- * to the bottom" — the blank table rows that absorb the free space for this item
- * list so the warranty paragraph opens right below the table and the signatures
- * close the page (single-page orders). Shared with the on-screen preview so both
- * show the same layout (parity). Long orders return 0 and keep their natural flow.
+ * How many empty rows stretch the items table so the warranty + signatures close the
+ * page (client 2026-10-30). Long orders that already reach the bottom — or overflow to a
+ * second page — get 0 and keep their natural flow.
  */
-export function drSpacerRows(
-	items: DeliveryReceiptItem[],
-	totalCost: Amount,
-	itemsTop: number = DR_ITEMS_TOP,
-	format: DrPaperFormat = 'letter'
-): number {
+export async function drFillerCount(
+	order: DeliveryReceiptOrder,
+	format: DrPaperFormat = 'letter',
+	logoDataUrl?: string
+): Promise<number> {
 	const pageHeight = PAGE_HEIGHT_PT[format];
-	const maxTableBottom =
-		pageHeight - PDF_FOOTER_BAND - DR_SIG_NEED - DR_SIG_CLEARANCE - DR_BELOW_TABLE;
-	const doc = new jsPDF({ unit: 'pt' });
-	const naturalBottom =
-		itemsTop +
-		DR_TABLE_HEAD +
-		drItemRowsHeight(doc, items, totalCost) +
-		DR_TOTAL_ROWS * DATA_ROW_HEIGHT;
-	const gap = maxTableBottom - naturalBottom;
-	return gap > 0 ? Math.floor(gap / DATA_ROW_HEIGHT) : 0;
+	const raw = await probeRaw(order, format, logoDataUrl);
+	const pages = (raw.match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+	if (pages > 1) return 0;
+	const contentBottom = probeMarkerTopOrigin(raw);
+	if (contentBottom === null) return 0;
+	const free = pageHeight - DR_BOTTOM_MARGIN - DR_SIG_CLEARANCE - contentBottom;
+	return free >= DR_FILLER_ROW_HEIGHT ? Math.floor(free / DR_FILLER_ROW_HEIGHT) : 0;
 }
 
 export async function buildDrPdf(
 	order: DeliveryReceiptOrder,
 	format: DrPaperFormat = 'letter'
-): Promise<jsPDF> {
-	// No createReportDoc on purpose: the D.R. has its own form anatomy (logo + boxed company
-	// name + D.R title + reference grid) — the client form, not the report frame, is the source
-	// of truth (same call as the sibling daily-sales receipt).
-	const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format });
-	const pageHeight = doc.internal.pageSize.getHeight();
-	const logoData = await loadLogoDataUrl();
-
-	let y = DR_HEADER_H;
-	drawHeader(doc, order, logoData);
-	y = drawNameAddress(doc, order, y);
-	// pass the real table top: the Name/Address box is now content-sized, so the
-	// spacer count must follow it to keep the warranty block anchored to the page bottom
-	y =
-		drawItemsTable(doc, order, y, drSpacerRows(order.items ?? [], order.total_cost, y, format)) +
-		20;
-	y = drawWarranty(doc, y);
-	// the same clearance as the spacer math, so multi-page receipts keep it too
-	y = ensureSpace(doc, y, DR_SIG_NEED + DR_SIG_CLEARANCE - DR_FIT_TOLERANCE, pageHeight);
-	drawSignatures(doc, y);
-
-	addReportFooter(doc);
-	return doc;
+): Promise<Blob> {
+	const logoDataUrl = await loadLogoDataUrl();
+	const fillerCount = await drFillerCount(order, format, logoDataUrl);
+	return pdfMake.createPdf(buildDrDocDefinition(order, format, logoDataUrl, fillerCount)).getBlob();
 }
