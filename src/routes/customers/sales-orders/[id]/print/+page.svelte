@@ -230,7 +230,8 @@
 	}
 
 	async function handlePrint() {
-		openPdfInNewTab(await buildDrPdf(order, paperFormat));
+		// Print the generated PDF: the new tab prints itself once the PDF has loaded
+		openPdfInNewTab(await buildDrPdf(order, paperFormat), true);
 	}
 
 	// <style> content is never parsed as a Svelte template, so the @page size can't be

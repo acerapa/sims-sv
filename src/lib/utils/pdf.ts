@@ -32,11 +32,22 @@ export function openAndPrint(doc: jsPDF): void {
 }
 
 /**
- * Opens a pdfmake-generated PDF blob in a new tab for the user to print from
- * the browser's PDF viewer (same house rule as openAndPrint: no auto-print).
+ * Opens a pdfmake-generated PDF blob in a new tab in the browser's PDF viewer.
+ * Default keeps the house rule (no auto-print — the user prints manually); with
+ * `autoPrint`, the tab's print dialog is triggered once the PDF has loaded, by
+ * calling print() on the tab window. That is a viewer print request, so the PDF
+ * bytes carry no /Print action and the house rule holds.
  */
-export function openPdfInNewTab(blob: Blob): void {
-	window.open(URL.createObjectURL(blob), '_blank');
+export function openPdfInNewTab(blob: Blob, autoPrint = false): void {
+	const win = window.open(URL.createObjectURL(blob), '_blank');
+	if (!autoPrint || !win) return;
+	win.onload = () => {
+		// The PDF viewer needs a beat to attach to the document before it can print
+		setTimeout(() => {
+			win.focus();
+			win.print();
+		}, 300);
+	};
 }
 
 export interface ReportOptions {

@@ -551,6 +551,49 @@ describe('openPdfInNewTab — no embedded auto-print (house rule: user prints fr
 		expect(opened[0]).toMatch(/^blob:/);
 	});
 
+	it('autoPrint makes the new tab print once the PDF has loaded', () => {
+		vi.useFakeTimers();
+		try {
+			const printed: string[] = [];
+			let tab: { onload: (() => void) | null; focus: () => void; print: () => void } | undefined;
+			vi.stubGlobal('window', {
+				open: () => {
+					tab = { onload: null, focus: () => {}, print: () => printed.push('print') };
+					return tab;
+				}
+			});
+
+			openPdfInNewTab(new Blob(['pdf']), true);
+			expect(printed).toHaveLength(0); // not before the PDF has loaded
+			tab?.onload?.(); // the tab finished loading the PDF
+			vi.advanceTimersByTime(400); // past the viewer's attach delay
+			expect(printed).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('by default the tab stays quiet — the house rule', () => {
+		vi.useFakeTimers();
+		try {
+			const printed: string[] = [];
+			let tab: { onload: (() => void) | null; print: () => void } | undefined;
+			vi.stubGlobal('window', {
+				open: () => {
+					tab = { onload: null, print: () => printed.push('print') };
+					return tab;
+				}
+			});
+
+			openPdfInNewTab(new Blob(['pdf']));
+			tab?.onload?.();
+			vi.advanceTimersByTime(400);
+			expect(printed).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('the generated PDF carries no /Print open action', async () => {
 		const buffer = await renderBuffer(buildDrDocDefinition(makeOrder()));
 		expect(Buffer.from(buffer).toString('latin1')).not.toContain('/N /Print');
