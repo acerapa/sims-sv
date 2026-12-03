@@ -1,4 +1,4 @@
-import { count, eq } from 'drizzle-orm';
+import { count, eq, ilike, or, sql } from 'drizzle-orm';
 import { db } from '..';
 import { bills, purchaseOrders, purchaseOrderItems, products, suppliers } from '../schema';
 
@@ -119,7 +119,7 @@ export const getBills = async () => {
 		.leftJoin(purchaseOrders, eq(purchaseOrders.id, bills.purchase_order_id));
 };
 
-export const getPaginatedBills = async (page: number, limit: number) => {
+export const getPaginatedBills = async (page: number, limit: number, search: string) => {
 	const offset = (page - 1) * limit;
 
 	const [{ total }] = await db.select({ total: count() }).from(bills);
@@ -139,7 +139,16 @@ export const getPaginatedBills = async (page: number, limit: number) => {
 		})
 		.from(bills)
 		.leftJoin(suppliers, eq(suppliers.id, bills.supplier_id))
-		.leftJoin(purchaseOrders, eq(purchaseOrders.id, bills.purchase_order_id))
+    .leftJoin(purchaseOrders, eq(purchaseOrders.id, bills.purchase_order_id))
+    .where(
+      search
+        ? or(
+          sql`${bills.id}::text ilike ${`%${search}%`}`,
+          ilike(suppliers.name, `%${search}%`),
+          ilike(purchaseOrders.reference, `%${search}%`)
+        )
+        : undefined
+		)
 		.offset(offset)
 		.limit(limit);
 

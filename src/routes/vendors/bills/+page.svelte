@@ -30,6 +30,7 @@
 	import { resolve } from '$app/paths';
 	import TablePagination from '#lib/components/common/TablePagination.svelte';
 	import { paginatedParamsUpdate } from '#lib/utils/pagination.ts';
+	import { debounce } from '#lib/utils/common.ts';
 
 	let { data, form }: PageProps = $props();
 	let bill = $derived(data?.bill);
@@ -52,6 +53,11 @@
 	const suppliers = $derived<Supplier[]>(data?.suppliers);
 	let openBillForm = $state(false);
 
+	let searchValue = $derived(data?.searchText);
+	const debounceSearch = debounce(() => {
+	  paginatedParamsUpdate({ search: searchValue });
+	}, 800)
+
 	const onViewBill = async (billId: number) => {
 		openBillForm = true;
 		await goto(resolve(`/vendors/bills?id=${billId}` as '/vendors/bills'));
@@ -71,7 +77,7 @@
 	<CardContent class="space-y-4">
 		<div class="relative">
 			<Search class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-			<Input type="search" placeholder="Search bills..." class="h-10 pl-9" />
+			<Input oninput={debounceSearch} type="search" placeholder="Search bills..." class="h-10 pl-9" bind:value={searchValue} />
 		</div>
 
 		<Table>
