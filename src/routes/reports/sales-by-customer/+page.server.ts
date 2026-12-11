@@ -1,15 +1,16 @@
-import type { PageServerLoad } from './$types';
-import { getSalesByCustomer } from '#lib/server/db/queries/reports/sales-by-customer.ts';
+import { getSalesByCustomer } from "#lib/server/db/queries/reports/sales-by-customer.ts";
+import type { PageServerLoad } from "./$types";
 
 export const load: PageServerLoad = async ({ url }) => {
-	const from = url.searchParams.get('from') || undefined;
-	const to = url.searchParams.get('to') || undefined;
+  const from = url.searchParams.get('from') || undefined;
+  const to = url.searchParams.get('to') || undefined;
 
-	const { summary, detailed } = await getSalesByCustomer(from, to);
+  const sales = await getSalesByCustomer(from, to)
 
-	return {
-		summary,
-		detailed,
-		filters: { from, to }
-	};
-};
+  return {
+    sales,
+    filters: {
+      from, to
+    }
+  }
+}

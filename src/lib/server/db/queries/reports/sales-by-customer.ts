@@ -1,10 +1,10 @@
-import { and, eq, gte, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, lte } from 'drizzle-orm';
 import { db } from '../..';
 import { customers, products, salesOrderItems, salesOrders, packages } from '../../schema';
 import { SalesOrderStatus } from '#lib/const.ts';
 import { dayAfter } from '#lib/utils/common.ts';
 
-export const getSalesByCustomer = async (from?: string, to?: string) => {
+export const getSalesByCustomerOld = async (from?: string, to?: string) => {
 	const result = await db
 		.select({
 			sales_order_id: salesOrders.id,
@@ -74,4 +74,32 @@ export const getSalesByCustomer = async (from?: string, to?: string) => {
 	});
 
 	return { summary, detailed };
+};
+
+export const getSalesByCustomer = async (from?: string, to?: string) => {
+	return await db
+		.select({
+			sales_order_id: salesOrders.id,
+			customer_id: salesOrders.customer_id,
+			customer_name: customers.name,
+			date_ordered: salesOrders.date_ordered,
+			order_status: salesOrders.order_status,
+			item_name: products.sales_description || packages.name,
+			item_quantity: salesOrderItems.quantity,
+			item_total: salesOrderItems.total_price,
+      item_price: salesOrderItems.unit_price,
+      item_serial_number: salesOrderItems.serial_number
+		})
+		.from(salesOrders)
+		.leftJoin(customers, eq(salesOrders.customer_id, customers.id))
+		.leftJoin(salesOrderItems, eq(salesOrders.id, salesOrderItems.sales_order_id))
+		.leftJoin(products, eq(salesOrderItems.product_id, products.id))
+		.where(
+			and(
+				eq(salesOrders.order_status, SalesOrderStatus.INVOICED),
+				from ? gte(salesOrders.date_ordered, new Date(from)) : undefined,
+				to ? lte(salesOrders.date_ordered, dayAfter(to)) : undefined
+			)
+		)
+		.orderBy(asc(customers.name));
 };
