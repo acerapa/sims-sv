@@ -20,6 +20,12 @@
 		AlertCircle,
 		Trophy
 	} from '@lucide/svelte';
+	import {
+		Tooltip,
+		TooltipContent,
+		TooltipProvider,
+		TooltipTrigger
+	} from '#lib/components/ui/tooltip/index.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -101,101 +107,166 @@
 		{/each}
 	</div>
 
-	<div class="grid gap-6 lg:grid-cols-2">
-		<!-- Recent Sales Orders -->
-		<Card>
-			<CardHeader class="flex flex-row items-center gap-2">
-				<ShoppingCart class="size-5 text-muted-foreground" />
-				<CardTitle>Recent Sales Orders</CardTitle>
-			</CardHeader>
-			<CardContent>
-				<Table>
-					<TableHeader>
-						<TableRow>
-							<TableHead>Order</TableHead>
-							<TableHead>Customer</TableHead>
-							<TableHead>Date</TableHead>
-							<TableHead class="text-right">Amount</TableHead>
-							<TableHead>Status</TableHead>
-						</TableRow>
-					</TableHeader>
-					<TableBody>
-						{#if data.recentOrders.length === 0}
+	<TooltipProvider>
+		<div class="grid gap-6 lg:grid-cols-2">
+			<!-- Recent Sales Orders -->
+			<Card>
+				<CardHeader class="flex flex-row items-center gap-2">
+					<ShoppingCart class="size-5 text-muted-foreground" />
+					<CardTitle>Recent Sales Orders</CardTitle>
+				</CardHeader>
+				<CardContent>
+					<Table>
+						<TableHeader>
 							<TableRow>
-								<TableCell colspan={5} class="text-center text-muted-foreground">
-									No sales orders yet.
-								</TableCell>
+								<TableHead>Order</TableHead>
+								<TableHead>Customer</TableHead>
+								<TableHead>Date</TableHead>
+								<TableHead class="text-right">Amount</TableHead>
+								<TableHead>Status</TableHead>
 							</TableRow>
-						{:else}
-							{#each data.recentOrders as order (order.id)}
+						</TableHeader>
+						<TableBody>
+							{#if data.recentOrders.length === 0}
 								<TableRow>
-									<TableCell class="font-medium">SO-{order.id}</TableCell>
-									<TableCell>{order.customer_name}</TableCell>
-									<TableCell>
-										{new Date(order.date_ordered).toLocaleDateString('default', {
-											month: 'short',
-											day: 'numeric'
-										})}
-									</TableCell>
-									<TableCell class="text-right">
-										{formatCurrency(order.total_cost)}
-									</TableCell>
-									<TableCell>
-										<Badge variant={statusVariant(order.order_status ?? 'open')}>
-											{order.order_status}
-										</Badge>
+									<TableCell colspan={5} class="text-center text-muted-foreground">
+										No sales orders yet.
 									</TableCell>
 								</TableRow>
-							{/each}
-						{/if}
-					</TableBody>
-				</Table>
-			</CardContent>
-		</Card>
+							{:else}
+								{#each data.recentOrders as order (order.id)}
+									<TableRow>
+										<TableCell class="font-medium">SO-{order.id}</TableCell>
+										<TableCell>{order.customer_name}</TableCell>
+										<TableCell>
+											{new Date(order.date_ordered).toLocaleDateString('default', {
+												month: 'short',
+												day: 'numeric'
+											})}
+										</TableCell>
+										<TableCell class="text-right">
+											{formatCurrency(order.total_cost)}
+										</TableCell>
+										<TableCell>
+											<Badge variant={statusVariant(order.order_status ?? 'open')}>
+												{order.order_status}
+											</Badge>
+										</TableCell>
+									</TableRow>
+								{/each}
+							{/if}
+						</TableBody>
+					</Table>
+				</CardContent>
+			</Card>
 
-		<!-- Low Stock Items -->
+			<!-- Low Stock Items -->
+			<Card>
+				<CardHeader class="flex flex-row items-center gap-2">
+					<AlertCircle class="size-5 text-yellow-500" />
+					<CardTitle>Low Stock Items</CardTitle>
+				</CardHeader>
+				<CardContent>
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Product</TableHead>
+								<TableHead>Category</TableHead>
+								<TableHead class="text-right">In Stock</TableHead>
+								<TableHead class="text-right">Min. Qty</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{#if data.lowStockItems.length === 0}
+								<TableRow>
+									<TableCell colspan={4} class="text-center text-muted-foreground">
+										No low stock items. You're all good!
+									</TableCell>
+								</TableRow>
+							{:else}
+								{#each data.lowStockItems as item (item.id)}
+									<TableRow>
+										<TableCell>
+											<div>
+												<Tooltip>
+													<TooltipTrigger>
+														<p class="max-w-72 truncate font-medium">{item.purchase_description}</p>
+													</TooltipTrigger>
+													<TooltipContent>
+														<p class="max-w-52 text-wrap">
+															{item.purchase_description}
+														</p>
+													</TooltipContent>
+												</Tooltip>
+												<p class="text-xs text-muted-foreground">{item.sku}</p>
+											</div>
+										</TableCell>
+										<TableCell>{item.category_name}</TableCell>
+										<TableCell class="text-right">
+											<span
+												class={item.quantity === 0
+													? 'font-bold text-red-500'
+													: 'font-bold text-yellow-500'}
+											>
+												{item.quantity}
+											</span>
+										</TableCell>
+										<TableCell class="text-right">{item.minimum_quantity}</TableCell>
+									</TableRow>
+								{/each}
+							{/if}
+						</TableBody>
+					</Table>
+				</CardContent>
+			</Card>
+		</div>
+
+		<!-- Top Selling Products -->
 		<Card>
 			<CardHeader class="flex flex-row items-center gap-2">
-				<AlertCircle class="size-5 text-yellow-500" />
-				<CardTitle>Low Stock Items</CardTitle>
+				<Trophy class="size-5 text-yellow-500" />
+				<CardTitle>Top Selling Products</CardTitle>
 			</CardHeader>
 			<CardContent>
 				<Table>
 					<TableHeader>
 						<TableRow>
+							<TableHead class="w-10">#</TableHead>
 							<TableHead>Product</TableHead>
-							<TableHead>Category</TableHead>
-							<TableHead class="text-right">In Stock</TableHead>
-							<TableHead class="text-right">Min. Qty</TableHead>
+							<TableHead class="text-right">Qty Sold</TableHead>
+							<TableHead class="text-right">Total Revenue</TableHead>
 						</TableRow>
 					</TableHeader>
 					<TableBody>
-						{#if data.lowStockItems.length === 0}
+						{#if data.topProducts.length === 0}
 							<TableRow>
 								<TableCell colspan={4} class="text-center text-muted-foreground">
-									No low stock items. You're all good!
+									No sales data yet.
 								</TableCell>
 							</TableRow>
 						{:else}
-							{#each data.lowStockItems as item (item.id)}
+							{#each data.topProducts as product, i (product.product_id)}
 								<TableRow>
+									<TableCell class="font-bold text-muted-foreground">{i + 1}</TableCell>
 									<TableCell>
 										<div>
-											<p class="font-medium">{item.purchase_description}</p>
-											<p class="text-xs text-muted-foreground">{item.sku}</p>
+											<Tooltip>
+												<TooltipTrigger>
+													<p class="max-w-72 truncate font-medium">{product.purchase_description}</p>
+												</TooltipTrigger>
+												<TooltipContent>
+													<p class="max-w-52 text-wrap">
+														{product.purchase_description}
+													</p>
+												</TooltipContent>
+											</Tooltip>
+											<p class="text-xs text-muted-foreground">{product.sku}</p>
 										</div>
 									</TableCell>
-									<TableCell>{item.category_name}</TableCell>
+									<TableCell class="text-right">{product.total_qty_sold}</TableCell>
 									<TableCell class="text-right">
-										<span
-											class={item.quantity === 0
-												? 'font-bold text-red-500'
-												: 'font-bold text-yellow-500'}
-										>
-											{item.quantity}
-										</span>
+										{formatCurrency(product.total_revenue)}
 									</TableCell>
-									<TableCell class="text-right">{item.minimum_quantity}</TableCell>
 								</TableRow>
 							{/each}
 						{/if}
@@ -203,50 +274,5 @@
 				</Table>
 			</CardContent>
 		</Card>
-	</div>
-
-	<!-- Top Selling Products -->
-	<Card>
-		<CardHeader class="flex flex-row items-center gap-2">
-			<Trophy class="size-5 text-yellow-500" />
-			<CardTitle>Top Selling Products</CardTitle>
-		</CardHeader>
-		<CardContent>
-			<Table>
-				<TableHeader>
-					<TableRow>
-						<TableHead class="w-10">#</TableHead>
-						<TableHead>Product</TableHead>
-						<TableHead class="text-right">Qty Sold</TableHead>
-						<TableHead class="text-right">Total Revenue</TableHead>
-					</TableRow>
-				</TableHeader>
-				<TableBody>
-					{#if data.topProducts.length === 0}
-						<TableRow>
-							<TableCell colspan={4} class="text-center text-muted-foreground">
-								No sales data yet.
-							</TableCell>
-						</TableRow>
-					{:else}
-						{#each data.topProducts as product, i (product.product_id)}
-							<TableRow>
-								<TableCell class="font-bold text-muted-foreground">{i + 1}</TableCell>
-								<TableCell>
-									<div>
-										<p class="font-medium">{product.purchase_description}</p>
-										<p class="text-xs text-muted-foreground">{product.sku}</p>
-									</div>
-								</TableCell>
-								<TableCell class="text-right">{product.total_qty_sold}</TableCell>
-								<TableCell class="text-right">
-									{formatCurrency(product.total_revenue)}
-								</TableCell>
-							</TableRow>
-						{/each}
-					{/if}
-				</TableBody>
-			</Table>
-		</CardContent>
-	</Card>
+	</TooltipProvider>
 </section>
