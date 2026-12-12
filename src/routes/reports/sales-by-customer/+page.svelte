@@ -5,7 +5,7 @@
 	import { Card, CardContent, CardHeader, CardTitle } from '#lib/components/ui/card/index.ts';
 	import { ArrowLeft } from '@lucide/svelte';
 	import type { PageProps } from './$types';
-	import { SvelteURLSearchParams } from 'svelte/reactivity';
+	import { SvelteURL } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import {
@@ -16,14 +16,19 @@
 		TableHeader,
 		TableRow
 	} from '#lib/components/ui/table/index.ts';
-	import { formatCurrency } from '#lib/utils/common.ts';
+	import { formatCurrency, updateSearchParams } from '#lib/utils/common.ts';
 	import {
 		Tooltip,
 		TooltipContent,
 		TooltipProvider,
 		TooltipTrigger
 	} from '#lib/components/ui/tooltip/index.ts';
-	import { Select, SelectContent, SelectTrigger } from '#lib/components/ui/select/index.ts';
+	import {
+		Select,
+		SelectContent,
+		SelectItem,
+		SelectTrigger
+	} from '#lib/components/ui/select/index.ts';
 
 	let { data }: PageProps = $props();
 	const sales = $derived(data?.sales || []);
@@ -33,31 +38,40 @@
 	let fromDate = $derived<Date | undefined>(
 		data.filters.from ? new Date(data.filters.from) : undefined
 	);
+	let customers = $derived(data.customers);
+	let selectedCustomer = $derived(data.filters.customer_id);
+	let selectedCustomerName = $derived(
+		data.customers.find((c) => c.id.toString() == selectedCustomer)?.name
+	);
 
 	let toDate = $derived<Date | undefined>(data.filters.to ? new Date(data.filters.to) : undefined);
 
 	function applyFilter() {
-		const searchParams = page.url.searchParams.toString();
-		const params = new SvelteURLSearchParams(searchParams);
+		let search = page.url.searchParams.toString();
 
 		if (fromDate) {
-			params.set('from', fromDate.toLocaleDateString());
-		} else {
-			params.delete('from');
+			search = updateSearchParams(search, { from: fromDate });
 		}
 
 		if (toDate) {
-			params.set('to', toDate.toLocaleDateString());
-		} else {
-			params.delete('to');
+			search = updateSearchParams(search, { to: toDate });
 		}
 
-		goto(`?${params.toString()}`, { replaceState: true });
+		if (selectedCustomer) {
+			search = updateSearchParams(search, { customer_id: selectedCustomer });
+		}
+
+		const path = page.url;
+		const url = new SvelteURL(path.toString());
+		url.search = search;
+
+		goto(url);
 	}
 
 	function clearFilter() {
 		fromDate = undefined;
 		toDate = undefined;
+		selectedCustomer = undefined;
 		goto('?', { replaceState: true });
 	}
 </script>
@@ -95,9 +109,15 @@
 			</div>
 			<div class="flex flex-col gap-1">
 				<span class="text-sm font-medium text-muted-foreground">To</span>
-				<Select type="single">
-					<SelectTrigger>Select Customer</SelectTrigger>
-					<SelectContent></SelectContent>
+				<Select type="single" bind:value={selectedCustomer}>
+					<SelectTrigger>
+						{selectedCustomerName || 'Select Customer'}
+					</SelectTrigger>
+					<SelectContent>
+						{#each customers as customer (customer.id)}
+							<SelectItem value={customer.id.toString()}>{customer.name}</SelectItem>
+						{/each}
+					</SelectContent>
 				</Select>
 			</div>
 			<Button onclick={applyFilter}>Apply Filter</Button>

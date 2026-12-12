@@ -46,7 +46,7 @@ export function dayAfter(value: string) {
 
 export function updateSearchParams(
 	searchParams: string,
-	updates: Record<string, string | number | null>
+	updates: Record<string, string | number | Date | null | undefined>
 ): string {
 	const params = new SvelteURLSearchParams(searchParams);
 

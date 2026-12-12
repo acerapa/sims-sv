@@ -17,6 +17,15 @@ export const getCustomers = async () => {
 		.from(customers);
 };
 
+export const getCustomersIdAndName = async () => {
+	return db
+		.select({
+			id: customers.id,
+			name: customers.name
+		})
+		.from(customers);
+};
+
 export const getPaginatedCustomers = async (page: number, limit: number) => {
 	const offset = (page - 1) * limit;
 

@@ -76,7 +76,7 @@ export const getSalesByCustomerOld = async (from?: string, to?: string) => {
 	return { summary, detailed };
 };
 
-export const getSalesByCustomer = async (from?: string, to?: string) => {
+export const getSalesByCustomer = async (from?: string, to?: string, customerId?: number) => {
 	return await db
 		.select({
 			sales_order_id: salesOrders.id,
@@ -87,8 +87,8 @@ export const getSalesByCustomer = async (from?: string, to?: string) => {
 			item_name: products.sales_description || packages.name,
 			item_quantity: salesOrderItems.quantity,
 			item_total: salesOrderItems.total_price,
-      item_price: salesOrderItems.unit_price,
-      item_serial_number: salesOrderItems.serial_number
+			item_price: salesOrderItems.unit_price,
+			item_serial_number: salesOrderItems.serial_number
 		})
 		.from(salesOrders)
 		.leftJoin(customers, eq(salesOrders.customer_id, customers.id))
@@ -98,7 +98,8 @@ export const getSalesByCustomer = async (from?: string, to?: string) => {
 			and(
 				eq(salesOrders.order_status, SalesOrderStatus.INVOICED),
 				from ? gte(salesOrders.date_ordered, new Date(from)) : undefined,
-				to ? lte(salesOrders.date_ordered, dayAfter(to)) : undefined
+				to ? lte(salesOrders.date_ordered, dayAfter(to)) : undefined,
+				customerId ? eq(customers.id, customerId) : undefined
 			)
 		)
 		.orderBy(asc(customers.name));
