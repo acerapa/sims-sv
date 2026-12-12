@@ -3,7 +3,7 @@
 	import PageTitle from '#lib/components/layout/PageTitle.svelte';
 	import Button from '#lib/components/ui/button/button.svelte';
 	import { Card, CardContent, CardHeader, CardTitle } from '#lib/components/ui/card/index.ts';
-	import { ArrowLeft } from '@lucide/svelte';
+	import { ArrowLeft, Printer } from '@lucide/svelte';
 	import type { PageProps } from './$types';
 	import { SvelteURL } from 'svelte/reactivity';
 	import { page } from '$app/state';
@@ -98,36 +98,44 @@
 	</div>
 
 	<Card>
-		<CardContent class="flex items-end gap-4">
-			<div class="flex flex-col gap-1">
-				<span class="text-sm font-medium text-muted-foreground">From</span>
-				<DatePicker bind:value={fromDate} />
+		<CardContent class="flex items-center justify-between">
+			<div class="flex items-end gap-4">
+				<div class="flex flex-col gap-1">
+					<span class="text-sm font-medium text-muted-foreground">From</span>
+					<DatePicker bind:value={fromDate} />
+				</div>
+				<div class="flex flex-col gap-1">
+					<span class="text-sm font-medium text-muted-foreground">To</span>
+					<DatePicker bind:value={toDate} />
+				</div>
+				<div class="flex flex-col gap-1">
+					<span class="text-sm font-medium text-muted-foreground">To</span>
+					<Select type="single" bind:value={selectedCustomer}>
+						<SelectTrigger>
+							{selectedCustomerName || 'Select Customer'}
+						</SelectTrigger>
+						<SelectContent>
+							{#each customers as customer (customer.id)}
+								<SelectItem value={customer.id.toString()}>{customer.name}</SelectItem>
+							{/each}
+						</SelectContent>
+					</Select>
+				</div>
+				<Button onclick={applyFilter}>Apply Filter</Button>
+				<Button variant="outline" onclick={clearFilter}>Clear</Button>
 			</div>
-			<div class="flex flex-col gap-1">
-				<span class="text-sm font-medium text-muted-foreground">To</span>
-				<DatePicker bind:value={toDate} />
-			</div>
-			<div class="flex flex-col gap-1">
-				<span class="text-sm font-medium text-muted-foreground">To</span>
-				<Select type="single" bind:value={selectedCustomer}>
-					<SelectTrigger>
-						{selectedCustomerName || 'Select Customer'}
-					</SelectTrigger>
-					<SelectContent>
-						{#each customers as customer (customer.id)}
-							<SelectItem value={customer.id.toString()}>{customer.name}</SelectItem>
-						{/each}
-					</SelectContent>
-				</Select>
-			</div>
-			<Button onclick={applyFilter}>Apply Filter</Button>
-			<Button variant="outline" onclick={clearFilter}>Clear</Button>
+			<Button variant="outline" class="self-end">
+				<Printer />
+				Print
+			</Button>
 		</CardContent>
 	</Card>
 
 	<Card>
 		<CardHeader>
-			<CardTitle>Sales Summary by Customer</CardTitle>
+			<div class="flex items-center justify-between">
+				<CardTitle>Sales Summary by Customer</CardTitle>
+			</div>
 		</CardHeader>
 		<CardContent>
 			<TooltipProvider>
