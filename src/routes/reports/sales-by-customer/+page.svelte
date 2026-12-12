@@ -1,67 +1,78 @@
 <script lang="ts">
-	import PageTitle from '#lib/components/layout/PageTitle.svelte';
 	import DatePicker from '#lib/components/common/DatePicker.svelte';
-	import { Button } from '#lib/components/ui/button/index.ts';
-	import { ArrowLeft, Printer } from '@lucide/svelte';
+	import PageTitle from '#lib/components/layout/PageTitle.svelte';
+	import Button from '#lib/components/ui/button/button.svelte';
 	import { Card, CardContent, CardHeader, CardTitle } from '#lib/components/ui/card/index.ts';
+	import { ArrowLeft } from '@lucide/svelte';
+	import type { PageProps } from './$types';
+	import { SvelteURL } from 'svelte/reactivity';
+	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
 	import {
 		Table,
 		TableBody,
 		TableCell,
-		TableFooter,
 		TableHead,
 		TableHeader,
 		TableRow
 	} from '#lib/components/ui/table/index.ts';
-	import { Tabs, TabsContent, TabsList, TabsTrigger } from '#lib/components/ui/tabs/index.ts';
-	import { goto } from '$app/navigation';
-	import { page } from '$app/state';
-	import type { PageProps } from './$types';
-	import { SvelteURLSearchParams } from 'svelte/reactivity';
-	import { formatCurrency } from '#lib/utils/common.ts';
+	import { formatCurrency, updateSearchParams } from '#lib/utils/common.ts';
+	import {
+		Tooltip,
+		TooltipContent,
+		TooltipProvider,
+		TooltipTrigger
+	} from '#lib/components/ui/tooltip/index.ts';
+	import {
+		Select,
+		SelectContent,
+		SelectItem,
+		SelectTrigger
+	} from '#lib/components/ui/select/index.ts';
 
 	let { data }: PageProps = $props();
-
-	let fromDate = $state<Date | undefined>(
+	const sales = $derived(data?.sales || []);
+	const grandTotal = $derived(
+		sales.map((s) => Number(s.item_total)).reduce((acc, sum) => acc + sum, 0)
+	);
+	let fromDate = $derived<Date | undefined>(
 		data.filters.from ? new Date(data.filters.from) : undefined
 	);
-	let toDate = $state<Date | undefined>(data.filters.to ? new Date(data.filters.to) : undefined);
+	let customers = $derived(data.customers);
+	let selectedCustomer = $derived(data.filters.customer_id);
+	let selectedCustomerName = $derived(
+		data.customers.find((c) => c.id.toString() == selectedCustomer)?.name
+	);
 
-	let activeTab = $state('summary');
-
-	let summary = $derived(data.summary);
-	let detailed = $derived(data.detailed);
+	let toDate = $derived<Date | undefined>(data.filters.to ? new Date(data.filters.to) : undefined);
 
 	function applyFilter() {
-		const params = new SvelteURLSearchParams(page.url.searchParams);
+		let search = page.url.searchParams.toString();
 
 		if (fromDate) {
-			params.set('from', fromDate.toLocaleDateString());
-		} else {
-			params.delete('from');
+			search = updateSearchParams(search, { from: fromDate });
 		}
 
 		if (toDate) {
-			params.set('to', toDate.toLocaleDateString());
-		} else {
-			params.delete('to');
+			search = updateSearchParams(search, { to: toDate });
 		}
 
-		goto(`?${params.toString()}`, { replaceState: true });
+		if (selectedCustomer) {
+			search = updateSearchParams(search, { customer_id: selectedCustomer });
+		}
+
+		const path = page.url;
+		const url = new SvelteURL(path.toString());
+		url.search = search;
+
+		goto(url);
 	}
 
 	function clearFilter() {
 		fromDate = undefined;
 		toDate = undefined;
+		selectedCustomer = undefined;
 		goto('?', { replaceState: true });
-	}
-
-	function openPrint() {
-		const params = new SvelteURLSearchParams();
-		params.set('view', activeTab);
-		if (fromDate) params.set('from', fromDate.toLocaleDateString());
-		if (toDate) params.set('to', toDate.toLocaleDateString());
-		window.open(`/reports/sales-by-customer/print?${params.toString()}`, '_blank');
 	}
 </script>
 
@@ -96,162 +107,81 @@
 				<span class="text-sm font-medium text-muted-foreground">To</span>
 				<DatePicker bind:value={toDate} />
 			</div>
+			<div class="flex flex-col gap-1">
+				<span class="text-sm font-medium text-muted-foreground">To</span>
+				<Select type="single" bind:value={selectedCustomer}>
+					<SelectTrigger>
+						{selectedCustomerName || 'Select Customer'}
+					</SelectTrigger>
+					<SelectContent>
+						{#each customers as customer (customer.id)}
+							<SelectItem value={customer.id.toString()}>{customer.name}</SelectItem>
+						{/each}
+					</SelectContent>
+				</Select>
+			</div>
 			<Button onclick={applyFilter}>Apply Filter</Button>
 			<Button variant="outline" onclick={clearFilter}>Clear</Button>
 		</CardContent>
 	</Card>
 
-	<Tabs bind:value={activeTab}>
-		<div class="flex items-center justify-between">
-			<TabsList>
-				<TabsTrigger value="summary">Summary</TabsTrigger>
-				<TabsTrigger value="detail">Detail</TabsTrigger>
-			</TabsList>
-			<Button variant="outline" onclick={openPrint}>
-				<Printer size={16} />
-				Print
-			</Button>
-		</div>
-
-		<TabsContent value="summary">
-			<Card>
-				<CardHeader>
-					<CardTitle>Sales Summary by Customer</CardTitle>
-				</CardHeader>
-				<CardContent>
-					<Table>
-						<TableHeader>
+	<Card>
+		<CardHeader>
+			<CardTitle>Sales Summary by Customer</CardTitle>
+		</CardHeader>
+		<CardContent>
+			<TooltipProvider>
+				<Table>
+					<TableHeader>
+						<TableRow>
+							<TableHead>NAME</TableHead>
+							<TableHead>ITEM DESCRIPTION</TableHead>
+							<TableHead>SERIAL NO.</TableHead>
+							<TableHead class="text-right">QTY</TableHead>
+							<TableHead class="text-right">UP</TableHead>
+							<TableHead class="text-right">TOTAL</TableHead>
+						</TableRow>
+					</TableHeader>
+					<TableBody>
+						{#if sales.length === 0}
 							<TableRow>
-								<TableHead>Customer Name</TableHead>
-								<TableHead class="text-right"># of Orders</TableHead>
-								<TableHead class="text-right">Total Items Sold</TableHead>
-								<TableHead class="text-right">Total Amount</TableHead>
+								<TableCell colspan={6} class="text-center text-muted-foreground">
+									No sales orders found for the selected date range.
+								</TableCell>
 							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{#if summary.length === 0}
+						{:else}
+							{#each sales as row (row)}
 								<TableRow>
-									<TableCell colspan={4} class="text-center text-muted-foreground">
-										No sales orders found for the selected date range.
+									<TableCell>
+										{row.customer_name}
 									</TableCell>
+									<TableCell>
+										<Tooltip>
+											<TooltipTrigger>
+												<p class="max-w-72 truncate">{row.item_name}</p>
+											</TooltipTrigger>
+											<TooltipContent>
+												<p class="max-w-52 text-wrap">
+													{row.item_name}
+												</p>
+											</TooltipContent>
+										</Tooltip>
+									</TableCell>
+									<TableCell>{row.item_serial_number || '--'}</TableCell>
+									<TableCell class="text-right">{row.item_quantity}</TableCell>
+									<TableCell class="text-right">{formatCurrency(row.item_price || '0')}</TableCell>
+									<TableCell class="text-right">{formatCurrency(row.item_total || '0')}</TableCell>
 								</TableRow>
-							{:else}
-								{#each summary as row (row.customer_name)}
-									<TableRow>
-										<TableCell class="font-medium">{row.customer_name}</TableCell>
-										<TableCell class="text-right">{row.total_orders}</TableCell>
-										<TableCell class="text-right">{row.total_items}</TableCell>
-										<TableCell class="text-right">
-											{formatCurrency(row.total_sales)}
-										</TableCell>
-									</TableRow>
-								{/each}
-							{/if}
-						</TableBody>
-						{#if summary.length > 0}
-							<TableFooter>
-								<TableRow class="font-bold">
-									<TableCell>Grand Total</TableCell>
-									<TableCell class="text-right">
-										{summary.reduce((acc, row) => Number(acc) + Number(row.total_orders), 0)}
-									</TableCell>
-									<TableCell class="text-right">
-										{summary.reduce((acc, row) => Number(acc) + Number(row.total_items), 0)}
-									</TableCell>
-									<TableCell class="text-right">
-										{formatCurrency(
-											summary.reduce((acc, row) => Number(acc) + Number(row.total_sales), 0)
-										)}
-									</TableCell>
-								</TableRow>
-							</TableFooter>
+							{/each}
 						{/if}
-					</Table>
-				</CardContent>
-			</Card>
-		</TabsContent>
-
-		<TabsContent value="detail">
-			<Card>
-				<CardHeader>
-					<CardTitle>Sales Detail by Customer</CardTitle>
-				</CardHeader>
-				<CardContent>
-					<Table>
-						<TableHeader>
-							<TableRow>
-								<TableHead>Type</TableHead>
-								<TableHead>Date</TableHead>
-								<TableHead>Num</TableHead>
-								<TableHead>Item</TableHead>
-								<TableHead class="text-right">Qty</TableHead>
-								<TableHead class="text-right">Sales Price</TableHead>
-								<TableHead class="text-right">Amount</TableHead>
-							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{#if detailed.length === 0}
-								<TableRow>
-									<TableCell colspan={7} class="text-center text-muted-foreground">
-										No sales orders found for the selected date range.
-									</TableCell>
-								</TableRow>
-							{:else}
-								{#each detailed as customer (customer.customer_name)}
-									<TableRow class="bg-muted/50 hover:bg-muted/50">
-										<TableCell colspan={7} class="py-2 font-bold">
-											{customer.customer_name}
-										</TableCell>
-									</TableRow>
-									{#each customer.orders as order (order)}
-										{#each order.items as item (item)}
-											<TableRow>
-												<TableCell class="pl-8 text-muted-foreground">Invoice</TableCell>
-												<TableCell>
-													{new Date(order.date_ordered).toLocaleDateString('default', {
-														day: '2-digit',
-														month: '2-digit',
-														year: 'numeric'
-													})}
-												</TableCell>
-												<TableCell>{order.sales_order_id}</TableCell>
-												<TableCell>{item.product_name}</TableCell>
-												<TableCell class="text-right">{item.item_quantity}</TableCell>
-												<TableCell class="text-right">
-													{formatCurrency(item.item_price)}
-												</TableCell>
-												<TableCell class="text-right">
-													{formatCurrency(item.item_total)}
-												</TableCell>
-											</TableRow>
-										{/each}
-									{/each}
-									<TableRow class="border-t hover:bg-transparent">
-										<TableCell colspan={6} class="py-1 pl-8 text-sm font-semibold">
-											Total {customer.customer_name}
-										</TableCell>
-										<TableCell class="py-1 text-right font-semibold">
-											{formatCurrency(customer.subtotal)}
-										</TableCell>
-									</TableRow>
-								{/each}
-							{/if}
-						</TableBody>
-						{#if detailed.length > 0}
-							<TableFooter>
-								<TableRow class="font-bold">
-									<TableCell colspan={6}>TOTAL</TableCell>
-									<TableCell class="text-right">
-										{formatCurrency(
-											detailed.reduce((acc, order) => Number(acc) + Number(order.subtotal), 0)
-										)}
-									</TableCell>
-								</TableRow>
-							</TableFooter>
-						{/if}
-					</Table>
-				</CardContent>
-			</Card>
-		</TabsContent>
-	</Tabs>
+					</TableBody>
+				</Table>
+				<hr class="mt-5" />
+				<div class="flex items-center justify-between px-2">
+					<p class="font-medium">Grand total:</p>
+					<p class="font-medium">{formatCurrency(grandTotal)}</p>
+				</div>
+			</TooltipProvider>
+		</CardContent>
+	</Card>
 </section>
