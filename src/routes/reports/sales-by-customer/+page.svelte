@@ -29,6 +29,7 @@
 		SelectItem,
 		SelectTrigger
 	} from '#lib/components/ui/select/index.ts';
+	import { buildPdf } from './pdf';
 
 	let { data }: PageProps = $props();
 	const sales = $derived(data?.sales || []);
@@ -74,6 +75,10 @@
 		selectedCustomer = undefined;
 		goto('?', { replaceState: true });
 	}
+
+	function onPrint() {
+		buildPdf();
+	}
 </script>
 
 <svelte:head>
@@ -91,10 +96,16 @@
 			<ArrowLeft />
 			<span class="text-sm">Back to Reports</span>
 		</Button>
-		<PageTitle
-			title="Sales by Customer"
-			subTitle="View sales order totals and details grouped by customer."
-		/>
+		<div class="flex items-center justify-between">
+			<PageTitle
+				title="Sales by Customer"
+				subTitle="View sales order totals and details grouped by customer."
+			/>
+			<Button variant="outline" onclick={onPrint}>
+				<Printer />
+				Print
+			</Button>
+		</div>
 	</div>
 
 	<Card>
@@ -124,10 +135,6 @@
 				<Button onclick={applyFilter}>Apply Filter</Button>
 				<Button variant="outline" onclick={clearFilter}>Clear</Button>
 			</div>
-			<Button variant="outline" class="self-end">
-				<Printer />
-				Print
-			</Button>
 		</CardContent>
 	</Card>
 

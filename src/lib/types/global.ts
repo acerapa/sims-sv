@@ -232,3 +232,5 @@ export type STRItem = Omit<TransactionItem, 'id'> & {
 	serial_number?: string;
 	item_description: string;
 };
+
+export type PaperFormat = 'letter' | 'legal';
