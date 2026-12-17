@@ -104,3 +104,5 @@ export const getSalesByCustomer = async (from?: string, to?: string, customerId?
 		)
 		.orderBy(asc(customers.name));
 };
+
+export type SalesByCustomer = Awaited<ReturnType<typeof getSalesByCustomer>>[number];

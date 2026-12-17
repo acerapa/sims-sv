@@ -76,8 +76,12 @@
 		goto('?', { replaceState: true });
 	}
 
-	function onPrint() {
-		buildPdf();
+	async function onPrint() {
+		await buildPdf({
+			rows: sales,
+			dateFrom: fromDate ?? new Date(),
+			dateTo: toDate ?? new Date()
+		});
 	}
 </script>
 
