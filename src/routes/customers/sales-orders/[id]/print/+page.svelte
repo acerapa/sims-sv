@@ -6,8 +6,10 @@
 	import { formatCurrency, formatPlainCurrency } from '#lib/utils/common.ts';
 	import { PDF_FOOTER_BAND, formatCurrencyPdf, openPdfInNewTab, safeNum } from '#lib/utils/pdf.ts';
 	import type { PageProps } from './$types';
-	import { buildDrPdf, formatDateShort, WARRANTY_TEXT } from './pdf';
+	import { buildDrPdf, formatDateShort } from './pdf';
 	import type { DeliveryReceiptItem, DrPaperFormat } from './pdf';
+
+	import { WARRANTY_TEXT } from '#lib/const.ts'
 
 	let { data }: PageProps = $props();
 	let order = $derived(data.salesOrder);
