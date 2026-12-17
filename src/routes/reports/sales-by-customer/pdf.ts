@@ -237,15 +237,14 @@ export async function buildPdf({
 	rows,
 	dateFrom,
 	dateTo,
-	orientation = 'portrait'
+	orientation = 'landscape'
 }: ReportOptions) {
 	const logoDataUrl = (await loadLogoOrNull()) as string | null;
-	console.log(rows);
 	const grandTotal = sumTotals(rows);
 	const isPortrait = orientation === 'portrait';
 
 	const docDefinition: TDocumentDefinitions = {
-		pageSize: 'LETTER',
+		pageSize: 'LEGAL',
 		pageOrientation: orientation,
 		pageMargins: [MARGIN_X, MARGIN_TOP, MARGIN_X, MARGIN_BOTTOM],
 		defaultStyle: { fontSize: 8.5 },
