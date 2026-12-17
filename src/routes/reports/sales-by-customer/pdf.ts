@@ -1,5 +1,5 @@
 import type { SalesByCustomer } from '#lib/server/db/queries/reports/sales-by-customer.ts';
-import { loadLogoDataUrl } from '#lib/utils/pdf.ts';
+import { loadLogoDataUrl, printBlob } from '#lib/utils/pdf.ts';
 import pdfMake from 'pdfmake/build/pdfmake';
 import vfsFonts from 'pdfmake/build/vfs_fonts';
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces';
@@ -229,9 +229,7 @@ function buildFooter(currentPage: number, pageCount: number, grandTotal: number)
 
 	return {
 		margin: [MARGIN_X, 0, MARGIN_X, 0],
-		stack: [
-			...(isLastPage ? [buildGrandTotal(grandTotal), buildSignatures()] : [])
-		]
+		stack: [...(isLastPage ? [buildGrandTotal(grandTotal), buildSignatures()] : [])]
 	};
 }
 
@@ -241,8 +239,8 @@ export async function buildPdf({
 	dateTo,
 	orientation = 'portrait'
 }: ReportOptions) {
-  const logoDataUrl = await loadLogoOrNull() as string | null;
-  console.log(rows);
+	const logoDataUrl = (await loadLogoOrNull()) as string | null;
+	console.log(rows);
 	const grandTotal = sumTotals(rows);
 	const isPortrait = orientation === 'portrait';
 
@@ -256,8 +254,10 @@ export async function buildPdf({
 			buildSubtitleBar(dateFrom, dateTo),
 			buildItemsTable(rows)
 		],
-		footer: (currentPage: number, pageCount: number) => buildFooter(currentPage, pageCount, grandTotal)
+		footer: (currentPage: number, pageCount: number) =>
+			buildFooter(currentPage, pageCount, grandTotal)
 	};
 
-	pdfMake.createPdf(docDefinition).open();
+	const blob = await pdfMake.createPdf(docDefinition).getBlob();
+	printBlob(blob);
 }

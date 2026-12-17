@@ -351,3 +351,27 @@ export function drawNotes(
 	}
 	return y + 8;
 }
+
+export function printBlob(blob: Blob) {
+	const url = URL.createObjectURL(blob);
+	const iframe = document.createElement('iframe');
+
+	iframe.style.position = 'fixed';
+	iframe.style.width = '0';
+	iframe.style.height = '0';
+	iframe.style.border = '0';
+	iframe.style.visibility = 'hidden';
+	iframe.src = url;
+
+	iframe.onload = () => {
+		iframe.contentWindow?.focus();
+		iframe.contentWindow?.print();
+	};
+
+	document.body.appendChild(iframe);
+
+	setTimeout(() => {
+		iframe.remove();
+		URL.revokeObjectURL(url);
+	}, 60_000);
+}
