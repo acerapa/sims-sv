@@ -148,16 +148,6 @@ function buildItemsTable(rows: SalesByCustomer[]): Content {
 	};
 }
 
-function buildPageNumber(currentPage: number, pageCount: number): Content {
-	return {
-		text: `Page ${currentPage} of ${pageCount}`,
-		alignment: 'right',
-		fontSize: 7,
-		color: COLOR_MUTED,
-		margin: [0, 0, 0, 10]
-	};
-}
-
 function buildGrandTotal(grandTotal: number): Content {
 	const lineWidth = 80;
 
@@ -244,7 +234,7 @@ export async function buildPdf({
 	const isPortrait = orientation === 'portrait';
 
 	const docDefinition: TDocumentDefinitions = {
-		pageSize: 'LEGAL',
+		pageSize: 'LETTER',
 		pageOrientation: orientation,
 		pageMargins: [MARGIN_X, MARGIN_TOP, MARGIN_X, MARGIN_BOTTOM],
 		defaultStyle: { fontSize: 8.5 },
